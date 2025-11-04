@@ -1,0 +1,429 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>DreamJournal</title>
+  <style>
+  /* ===== DreamJournal Level 1–4 — Inline CSS ===== */
+  *{box-sizing:border-box}
+  :root{
+    --bg:#0b0b0c; --card:#121214; --line:#1f1f22;
+    --text:#e9e9ea; --muted:#9a9aa0;
+    --acc:#8ab4ff; --ok:#b5f5c9; --err:#ffb0b0;
+  }
+  html,body{height:100%}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial}
+  a{color:var(--acc);text-decoration:none}
+  .container{max-width:860px;margin:0 auto;padding:16px}
+  header,footer{border-bottom:1px solid var(--line);padding:12px 14px}
+  footer{border-top:1px solid var(--line);border-bottom:0;color:var(--muted)}
+  h1,h2{margin:10px 0}
+  .nav{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+  .btn{background:#1f1f22;border:1px solid #2d2d31;border-radius:10px;padding:8px 12px;color:var(--text);cursor:pointer}
+  .btn[disabled]{opacity:.5;cursor:not-allowed}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin:12px 0}
+  .small{font-size:12px;color:var(--muted)}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  input,textarea,select{width:100%;background:#0f0f12;border:1px solid #2d2d31;border-radius:10px;color:var(--text);padding:10px}
+  .tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+  .tag{display:inline-block;background:#1d1d22;border:1px solid #2a2a31;border-radius:999px;padding:4px 8px;font-size:12px}
+  .actions{display:flex;gap:8px;margin-top:6px;flex-wrap:wrap}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  @media(max-width:800px){.grid{grid-template-columns:1fr}}
+  hr{border:none;border-top:1px solid var(--line);margin:12px 0}
+  .mono{font-family:ui-monospace,Menlo,Consolas,monospace}
+  .toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:#141418;border:1px solid #2a2a31;border-radius:12px;padding:10px 14px;font-size:14px;display:none}
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+</head>
+<body>
+<header>
+  <div class="container nav">
+    <strong>🌙 DreamJournal</strong>
+    <a href="#" onclick="UI.show('home')">Home</a>
+    <a href="#" onclick="UI.show('explore')">Explore</a>
+    <a href="#" onclick="UI.show('post')">Post</a>
+    <a href="#" onclick="UI.show('library')">Library</a>
+    <a href="#" onclick="UI.show('me')">Me</a>
+  </div>
+</header>
+
+<main class="container" id="app"></main>
+
+<footer>
+  <div class="container small">
+    Anonymous • Supabase Free • GitHub Pages • No AI
+  </div>
+</footer>
+
+<div class="toast" id="toast"></div>
+
+<script>
+/*** ====== 設定（このまま使えます） ====== ***/
+const PROJECT_NAME  = "DreamJournal";
+const SUPABASE_URL  = "https://forxpzhikjkquzeyptit.supabase.co";
+const SUPABASE_ANON = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZvcnhwemhpa2prcXV6ZXlwdGl0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjIyNjQ1MTgsImV4cCI6MjA3Nzg0MDUxOH0.TsBduPIn-yBpGhB3nvRsnhE-cIf_V0dhY-i_DqMr4HY";
+
+/*** ====== Supabase ====== ***/
+const db = supabase.createClient(SUPABASE_URL, SUPABASE_ANON);
+
+/*** ====== 匿名ID ====== ***/
+const anon = (function(){
+  const k = PROJECT_NAME + ":anon";
+  let v = localStorage.getItem(k);
+  if(!v){ v = "anon_" + Math.random().toString(36).slice(2,10); localStorage.setItem(k, v); }
+  return v;
+})();
+
+/*** ====== ユーティリティ ====== ***/
+const el = id => document.getElementById(id);
+const toast = (msg)=>{ const t=el('toast'); t.textContent=msg; t.style.display='block'; setTimeout(()=>t.style.display='none', 2000); };
+const now = (s)=> new Date(s).toLocaleString();
+const uniq = (arr)=> [...new Set(arr.filter(Boolean))];
+
+/*** ====== データ関数 ====== ***/
+async function listDreams({limit=50, tag=null, feeling=null, author_exclude=[]}={}){
+  let q = db.from('dreams').select('*').order('created_at', {ascending:false}).limit(limit);
+  const { data } = await q;
+  let rows = data || [];
+  if(author_exclude.length){
+    rows = rows.filter(r => !author_exclude.includes(r.author));
+  }
+  if(tag){
+    const { data: tagRows } = await db.from('tags').select('id').eq('name', tag).limit(1);
+    if(tagRows && tagRows[0]){
+      const tagId = tagRows[0].id;
+      const { data: dt } = await db.from('dream_tags').select('dream_id').eq('tag_id', tagId).limit(1000);
+      const ids = new Set((dt||[]).map(r=>r.dream_id));
+      rows = rows.filter(r => ids.has(r.id));
+    } else {
+      rows = [];
+    }
+  }
+  if(feeling){
+    rows = rows.filter(r => Array.isArray(r.feelings) && r.feelings.includes(feeling));
+  }
+  return rows;
+}
+
+async function getTagsByDream(dream_id){
+  const { data: dt } = await db.from('dream_tags').select('*').eq('dream_id', dream_id);
+  if(!dt) return [];
+  const tagIds = dt.map(x=>x.tag_id);
+  if(!tagIds.length) return [];
+  const { data: tags } = await db.from('tags').select('*').in('id', tagIds);
+  return tags || [];
+}
+
+async function upsertTagsAndLink(dream_id, names){
+  const list = uniq(names.map(n=>n.trim().replace(/^#/,'')).filter(Boolean).slice(0,5));
+  if(!list.length) return;
+  const { data: exist } = await db.from('tags').select('*').in('name', list);
+  const existing = (exist||[]).reduce((m,t)=> (m[t.name]=t.id, m), {});
+  for(const n of list){
+    if(!existing[n]){
+      const { data: ins, error } = await db.from('tags').insert({ name:n }).select().single();
+      if(!error && ins) existing[n] = ins.id;
+    }
+  }
+  for(const n of list){
+    const tag_id = existing[n];
+    if(!tag_id) continue;
+    await db.from('dream_tags').insert({ dream_id, tag_id });
+  }
+}
+
+async function postDream({title, content, feelings, tagString}){
+  const { data: ins, error } = await db.from('dreams').insert({
+    author: anon, title, content, feelings
+  }).select().single();
+  if(error) throw error;
+  await upsertTagsAndLink(ins.id, (tagString||"").split(/[\s,]+/));
+  return ins;
+}
+
+async function listTagsPopular(limit=24){
+  const { data: allTags } = await db.from('tags').select('*').limit(2000);
+  const { data: allLinks } = await db.from('dream_tags').select('*').limit(20000);
+  const count = {};
+  (allLinks||[]).forEach(l => { count[l.tag_id]=(count[l.tag_id]||0)+1; });
+  const ranked = (allTags||[]).sort((a,b)=> (count[b.id]||0)-(count[a.id]||0)).slice(0,limit);
+  return ranked.map(t=>t.name);
+}
+
+async function toggleFavorite(dream_id){
+  const { data: ex } = await db.from('favorites').select('*').eq('dream_id', dream_id).eq('anon_id', anon).maybeSingle();
+  if(ex){
+    await db.from('favorites').delete().eq('dream_id', dream_id).eq('anon_id', anon);
+    return false;
+  } else {
+    await db.from('favorites').insert({ dream_id, anon_id: anon });
+    return true;
+  }
+}
+async function isFav(dream_id){
+  const { data: ex } = await db.from('favorites').select('*').eq('dream_id', dream_id).eq('anon_id', anon).maybeSingle();
+  return !!ex;
+}
+async function listMyFavorites(){
+  const { data } = await db.from('favorites').select('*').eq('anon_id', anon).order('created_at', {ascending:false}).limit(200);
+  return data||[];
+}
+async function listMyDreams(){
+  const { data } = await db.from('dreams').select('*').eq('author', anon).order('created_at', {ascending:false}).limit(200);
+  return data||[];
+}
+
+async function chainDream(parent_dream_id, payload){
+  const child = await postDream(payload);
+  await db.from('chains').insert({ parent_dream_id, child_dream_id: child.id });
+  return child;
+}
+async function listChainsFor(parent_dream_id){
+  const { data } = await db.from('chains').select('*').eq('parent_dream_id', parent_dream_id).order('created_at',{ascending:false}).limit(100);
+  return data||[];
+}
+
+async function reportDream(dream_id, reason){
+  await db.from('reports').insert({ dream_id, reporter_anon: anon, reason });
+}
+async function blockAuthor(blocked_anon){
+  if(blocked_anon === anon) return;
+  await db.from('blocks').insert({ blocker_anon: anon, blocked_anon });
+}
+async function listBlockedAuthors(){
+  const { data } = await db.from('blocks').select('*').eq('blocker_anon', anon).limit(500);
+  return (data||[]).map(r=>r.blocked_anon);
+}
+
+/*** ====== UI ====== ***/
+const UI = {
+  async show(page, arg){
+    if(page==='home') return UI.home();
+    if(page==='explore') return UI.explore();
+    if(page==='post') return UI.post();
+    if(page==='library') return UI.library();
+    if(page==='me') return UI.me();
+    if(page==='detail') return UI.detail(arg);
+    UI.home();
+  },
+
+  async home(){
+    const blocked = await listBlockedAuthors();
+    const rows = await listDreams({limit:50, author_exclude: blocked});
+    const host = rows.map(r=>UI.card(r)).join('') || UI.empty('まだ夢はないみたい。最初のひとつ、書いてみる？');
+    el('app').innerHTML = `
+      <h1>Home</h1>
+      <div class="card">
+        <div class="row">
+          <input id="q" placeholder="検索…（#タグ or キーワード or 絵文字感情）" />
+          <button class="btn" onclick="UI.search()">検索</button>
+          <button class="btn" onclick="UI.show('post')">夢を書く</button>
+        </div>
+      </div>
+      ${host}
+    `;
+  },
+
+  async search(){
+    const q = (el('q').value||'').trim();
+    if(!q) return UI.home();
+    if(q.startsWith('#')){
+      return UI.explore(q.slice(1));
+    }
+    if(/[\u{1F300}-\u{1FAFF}]/u.test(q)){
+      const rows = await listDreams({feeling:q, limit:100});
+      el('app').innerHTML = `<h1>Search: 感情 ${q}</h1>` + (rows.map(r=>UI.card(r)).join('')||UI.empty('該当なし'));
+      return;
+    }
+    const blocked = await listBlockedAuthors();
+    const rows = await listDreams({limit:200, author_exclude: blocked});
+    const m = rows.filter(r =>
+      (r.title||'').includes(q) || (r.content||'').includes(q)
+    );
+    el('app').innerHTML = `<h1>Search: ${q}</h1>` + (m.map(r=>UI.card(r)).join('')||UI.empty('該当なし'));
+  },
+
+  async explore(tagName){
+    const tags = await listTagsPopular(24);
+    let header = '<h1>Explore</h1>';
+    if(tagName){
+      const rows = await listDreams({tag: tagName, limit:100});
+      el('app').innerHTML = header + `<div class="small">#${tagName} の夢</div>` + (rows.map(r=>UI.card(r)).join('')||UI.empty('該当なし'));
+      return;
+    }
+    const pills = tags.map(t=>`<span class="tag"><a href="#" onclick="UI.explore('${t}')">#${t}</a></span>`).join('');
+    el('app').innerHTML = header + `<div class="card"><b>人気タグ</b><div class="tags">${pills||'（まだありません）'}</div></div>`;
+  },
+
+  post(){
+    el('app').innerHTML = `
+      <h1>夢を書く</h1>
+      <div class="card">
+        <input id="title" placeholder="タイトル（任意）" />
+        <textarea id="content" rows="8" placeholder="起きて3分のメモでも大丈夫。断片のままで。"></textarea>
+        <div class="grid">
+          <input id="feelings" placeholder="感情（絵文字最大3つ。例: 😨 😢 ✨）" />
+          <input id="tags" placeholder="#タグ（空白/カンマ区切り、最大5）" />
+        </div>
+        <div class="actions">
+          <button class="btn" onclick="UI.doPost()">投稿</button>
+        </div>
+      </div>
+    `;
+  },
+
+  async doPost(parentId=null){
+    const title = (el('title')?.value||'').trim() || null;
+    const content = (el('content')?.value||'').trim();
+    if(!content) return toast('本文は1文字以上必要です');
+    const feelings = ((el('feelings')?.value||'').match(/[\u{1F300}-\u{1FAFF}]/gu)||[]).slice(0,3);
+    const tagString = (el('tags')?.value||'').trim();
+
+    if(parentId){
+      await chainDream(parentId, { title, content, feelings, tagString });
+      toast('連鎖として投稿しました'); UI.detail(parentId); return;
+    }
+
+    const d = await postDream({ title, content, feelings, tagString });
+    toast('投稿しました'); UI.detail(d.id);
+  },
+
+  async detail(id){
+    const { data: one } = await db.from('dreams').select('*').eq('id', id).single();
+    if(!one){ el('app').innerHTML = UI.empty('見つかりませんでした'); return; }
+    const tags = await getTagsByDream(id);
+    const fav = await isFav(id);
+    const chains = await listChainsFor(id);
+
+    el('app').innerHTML = `
+      <a href="#" onclick="UI.show('home')">← Back</a>
+      <div class="card">
+        <div class="small">投稿者: ${one.author} ／ ${new Date(one.created_at).toLocaleString()}</div>
+        <h2>${one.title||'（無題の夢）'}</h2>
+        <div class="small">感情: ${(one.feelings||[]).join(' ')||'—'}</div>
+        <div class="tags">${tags.map(t=>`<span class="tag">#${t.name}</span>`).join('')}</div>
+        <hr/>
+        <div>${(one.content||'').replace(/\n/g,'<br>')}</div>
+        <div class="actions">
+          <button class="btn" onclick="UI.toggleFav('${id}')">${fav?'保存解除':'保存'}</button>
+          <button class="btn" onclick="UI.chain('${id}')">連鎖を書く</button>
+          <button class="btn" onclick="UI.explore('${(tags[0]?.name||'').replace(/'/g,'')}')">同タグを見る</button>
+          <button class="btn" onclick="UI.menu('${id}','${one.author}')">…</button>
+        </div>
+      </div>
+      <div class="card">
+        <b>連鎖</b>
+        ${(chains||[]).map(c=>UI.chainCard(c)).join('')||'<div class="small">まだありません</div>'}
+      </div>
+    `;
+  },
+
+  chain(parentId){
+    el('app').innerHTML = `
+      <a href="#" onclick="UI.detail('${parentId}')">← 戻る</a>
+      <h1>連鎖を書く</h1>
+      <div class="card">
+        <input id="title" placeholder="タイトル（任意）" />
+        <textarea id="content" rows="8" placeholder="続きの夢を書いてください"></textarea>
+        <div class="grid">
+          <input id="feelings" placeholder="感情（例: 😨 😢 ✨）" />
+          <input id="tags" placeholder="#タグ（空白/カンマ区切り、最大5）" />
+        </div>
+        <div class="actions">
+          <button class="btn" onclick="UI.doPost('${parentId}')">連鎖として投稿</button>
+        </div>
+      </div>
+    `;
+  },
+
+  chainCard(c){
+    return `<div class="card small">続きの夢 → <a href="#" onclick="UI.detail('${c.child_dream_id}')">${c.child_dream_id.slice(0,8)}…</a> ／ ${now(c.created_at)}</div>`;
+  },
+
+  async toggleFav(id){
+    const nowFav = await toggleFavorite(id);
+    toast(nowFav?'保存しました':'保存を解除しました');
+    UI.detail(id);
+  },
+
+  async menu(dream_id, author){
+    const reason = prompt("操作を選択:\n1) この投稿を通報\n2) この投稿者をブロック\nキャンセルで中止");
+    if(reason==='1'){
+      const r = prompt("通報理由（任意で具体的に）");
+      await reportDream(dream_id, r||'');
+      toast('通報を受け付けました');
+    } else if(reason==='2'){
+      await blockAuthor(author);
+      toast(`ブロックしました: ${author}`);
+      UI.home();
+    }
+  },
+
+  async library(){
+    const mine = await listMyDreams();
+    const favs = await listMyFavorites();
+    const favIds = favs.map(f=>f.dream_id);
+    let favDreams = [];
+    if(favIds.length){
+      const { data } = await db.from('dreams').select('*').in('id', favIds).order('created_at', {ascending:false});
+      favDreams = data||[];
+    }
+    el('app').innerHTML = `
+      <h1>Library</h1>
+      <div class="card"><b>自分の夢 (${mine.length})</b>${mine.map(r=>UI.card(r)).join('')||'<div class="small">まだありません</div>'}</div>
+      <div class="card"><b>保存した夢 (${favDreams.length})</b>${favDreams.map(r=>UI.card(r)).join('')||'<div class="small">まだありません</div>'}</div>
+    `;
+  },
+
+  me(){
+    el('app').innerHTML = `
+      <h1>設定</h1>
+      <div class="card">
+        <div class="small">匿名ID</div>
+        <div class="mono">${anon}</div>
+      </div>
+      <div class="card">
+        <b>Supabase 接続</b>
+        <div class="grid">
+          <input id="dj_url"  placeholder="https://xxx.supabase.co" value="${SUPABASE_URL}"/>
+          <input id="dj_anon" placeholder="anon key" value="${SUPABASE_ANON}"/>
+        </div>
+        <div class="actions"><button class="btn" onclick="UI.saveConn()">保存</button></div>
+      </div>
+      <div class="card small">
+        <b>ポリシー</b><br>
+        ・匿名で投稿/閲覧できます（MVP）<br>
+        ・通報はDBに保存され、運営がレビューします<br>
+        ・ブロックするとその投稿者の夢は表示されません
+      </div>
+    `;
+  },
+
+  async saveConn(){
+    const u = el('dj_url').value.trim(); const a = el('dj_anon').value.trim();
+    localStorage.setItem('dj_url', u); localStorage.setItem('dj_anon', a);
+    toast('保存しました。ページを再読み込みすると接続が反映されます。');
+  },
+
+  card(r){
+    const content = (r.content||'').slice(0,160) + ((r.content||'').length>160?'…':'');
+    const head = `<div class="small">${r.author} ／ ${new Date(r.created_at).toLocaleString()}</div>`;
+    return `<div class="card">
+      ${head}
+      <div><a href="#" onclick="UI.detail('${r.id}')"><b>${r.title||'（無題の夢）'}</b></a></div>
+      <div class="small">${(r.feelings||[]).join(' ')||'—'}</div>
+      <p>${content}</p>
+    </div>`;
+  },
+
+  empty(msg){
+    return `<div class="card small">${msg}</div>`;
+  }
+};
+
+UI.show('home');
+</script>
+</body>
+</html>
